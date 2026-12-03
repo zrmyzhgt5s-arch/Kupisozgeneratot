@@ -1,0 +1,327 @@
+package kz.kupiyasoz.generator;
+
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Құпиясөз генерациялау логикасы.
+ * SecureRandom қолданылады — криптографиялық тұрғыдан қауіпсіз кездейсоқ сандар.
+ */
+public class PasswordGenerator {
+
+    public static final String UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    public static final String LOWER = "abcdefghijklmnopqrstuvwxyz";
+    public static final String DIGITS = "0123456789";
+    public static final String SYMBOLS = "!@#$%^&*()-_=+[]{};:,.?/";
+    /** Бір-біріне ұқсас, оңай шатастырылатын таңбалар */
+    public static final String AMBIGUOUS = "O0Il1|";
+
+    private final SecureRandom random = new SecureRandom();
+
+    /**
+     * Құпиясөз жасайды. Таңдалған әр топтан кемінде бір таңба міндетті түрде болады.
+     *
+     * @return құпиясөз немесе бірде-бір топ таңдалмаса null
+     */
+    public String generate(int length, boolean upper, boolean lower, boolean digits,
+                           boolean symbols, boolean excludeAmbiguous) {
+        List<String> groups = new ArrayList<>();
+        if (upper) groups.add(filter(UPPER, excludeAmbiguous));
+        if (lower) groups.add(filter(LOWER, excludeAmbiguous));
+        if (digits) groups.add(filter(DIGITS, excludeAmbiguous));
+        if (symbols) groups.add(filter(SYMBOLS, excludeAmbiguous));
+
+        if (groups.isEmpty()) return null;
+
+        StringBuilder all = new StringBuilder();
+        for (String g : groups) all.append(g);
+
+        List<Character> chars = new ArrayList<>();
+        // Әр топтан бір таңба
+        for (String g : groups) {
+            chars.add(g.charAt(random.nextInt(g.length())));
+        }
+        // Қалғаны — барлық таңбалар жиынынан
+        while (chars.size() < length) {
+            chars.add(all.charAt(random.nextInt(all.length())));
+        }
+        // Араластыру
+        Collections.shuffle(chars, random);
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < length && i < chars.size(); i++) sb.append(chars.get(i));
+        return sb.toString();
+    }
+
+    /** Таңбалар жиынының өлшемі (энтропияны есептеу үшін) */
+    public int poolSize(boolean upper, boolean lower, boolean digits,
+                        boolean symbols, boolean excludeAmbiguous) {
+        int size = 0;
+        if (upper) size += filter(UPPER, excludeAmbiguous).length();
+        if (lower) size += filter(LOWER, excludeAmbiguous).length();
+        if (digits) size += filter(DIGITS, excludeAmbiguous).length();
+        if (symbols) size += filter(SYMBOLS, excludeAmbiguous).length();
+        return size;
+    }
+
+    /** Энтропия (бит) = ұзындық × log2(жиын өлшемі) */
+    public static double entropy(int length, int poolSize) {
+        if (poolSize <= 1) return 0;
+        return length * (Math.log(poolSize) / Math.log(2));
+    }
+
+    private static String filter(String source, boolean excludeAmbiguous) {
+        if (!excludeAmbiguous) return source;
+        StringBuilder sb = new StringBuilder();
+        for (char c : source.toCharArray()) {
+            if (AMBIGUOUS.indexOf(c) < 0) sb.append(c);
+        }
+        return sb.toString();
+    }
+}
+```[cite: 1]
+
+---
+
+### 2. Главный экран и работа с историей (`MainActivity.java`)
+
+```java
+package kz.kupiyasoz.generator;
+
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class MainActivity extends AppCompatActivity {
+
+    private static final int MIN_LENGTH = 4;
+    private static final int MAX_LENGTH = 32;
+    private static final int HISTORY_SIZE = 10;
+    private static final String PREFS = "kupiyasoz_prefs";
+    private static final String KEY_HISTORY = "history";
+
+    private final PasswordGenerator generator = new PasswordGenerator();
+    private final List<String> history = new ArrayList<>();
+
+    private TextView tvPassword, tvLength, tvStrength, tvEmptyHistory;
+    private SeekBar seekLength;
+    private CheckBox cbUpper, cbLower, cbDigits, cbSymbols, cbAmbiguous;
+    private ProgressBar progressStrength;
+    private LinearLayout historyContainer;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        tvPassword = findViewById(R.id.tvPassword);
+        tvLength = findViewById(R.id.tvLength);
+        tvStrength = findViewById(R.id.tvStrength);
+        tvEmptyHistory = findViewById(R.id.tvEmptyHistory);
+        seekLength = findViewById(R.id.seekLength);
+        cbUpper = findViewById(R.id.cbUpper);
+        cbLower = findViewById(R.id.cbLower);
+        cbDigits = findViewById(R.id.cbDigits);
+        cbSymbols = findViewById(R.id.cbSymbols);
+        cbAmbiguous = findViewById(R.id.cbAmbiguous);
+        progressStrength = findViewById(R.id.progressStrength);
+        historyContainer = findViewById(R.id.historyContainer);
+        Button btnGenerate = findViewById(R.id.btnGenerate);
+        Button btnCopy = findViewById(R.id.btnCopy);
+        Button btnClear = findViewById(R.id.btnClearHistory);
+
+        seekLength.setMax(MAX_LENGTH - MIN_LENGTH);
+        seekLength.setProgress(12 - MIN_LENGTH); // әдепкі ұзындық — 12
+        updateLengthLabel();
+
+        seekLength.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                updateLengthLabel();
+                updateStrength();
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+
+        CompoundButton.OnCheckedChangeListener optionListener =
+                (button, checked) -> updateStrength();
+        cbUpper.setOnCheckedChangeListener(optionListener);
+        cbLower.setOnCheckedChangeListener(optionListener);
+        cbDigits.setOnCheckedChangeListener(optionListener);
+        cbSymbols.setOnCheckedChangeListener(optionListener);
+        cbAmbiguous.setOnCheckedChangeListener(optionListener);
+
+        btnGenerate.setOnClickListener(v -> generatePassword());
+        btnCopy.setOnClickListener(v -> copyToClipboard(tvPassword.getText().toString()));
+        tvPassword.setOnClickListener(v -> copyToClipboard(tvPassword.getText().toString()));
+        btnClear.setOnClickListener(v -> {
+            history.clear();
+            saveHistory();
+            renderHistory();
+        });
+
+        loadHistory();
+        renderHistory();
+        generatePassword();
+    }
+
+    private int getLength() {
+        return seekLength.getProgress() + MIN_LENGTH;
+    }
+
+    private void updateLengthLabel() {
+        tvLength.setText(getString(R.string.length_label, getLength()));
+    }
+
+    private void generatePassword() {
+        String password = generator.generate(getLength(),
+                cbUpper.isChecked(), cbLower.isChecked(), cbDigits.isChecked(),
+                cbSymbols.isChecked(), cbAmbiguous.isChecked());
+
+        if (password == null) {
+            Toast.makeText(this, R.string.error_no_options, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        tvPassword.setText(password);
+        updateStrength();
+        addToHistory(password);
+    }
+
+    /** Құпиясөз беріктігін энтропия бойынша бағалау */
+    private void updateStrength() {
+        int pool = generator.poolSize(cbUpper.isChecked(), cbLower.isChecked(),
+                cbDigits.isChecked(), cbSymbols.isChecked(), cbAmbiguous.isChecked());
+        double bits = PasswordGenerator.entropy(getLength(), pool);
+
+        int labelRes, colorRes;
+        if (bits < 40) {
+            labelRes = R.string.strength_weak;        colorRes = R.color.strength_weak;
+        } else if (bits < 60) {
+            labelRes = R.string.strength_medium;      colorRes = R.color.strength_medium;
+        } else if (bits < 80) {
+            labelRes = R.string.strength_strong;      colorRes = R.color.strength_strong;
+        } else {
+            labelRes = R.string.strength_very_strong; colorRes = R.color.strength_very_strong;
+        }
+
+        int percent = (int) Math.min(100, bits / 128.0 * 100);
+        progressStrength.setProgress(percent);
+        int color = ContextCompat.getColor(this, colorRes);
+        progressStrength.setProgressTintList(android.content.res.ColorStateList.valueOf(color));
+        tvStrength.setText(getString(R.string.strength_format, getString(labelRes), (int) bits));
+        tvStrength.setTextColor(color);
+    }
+
+    private void copyToClipboard(String text) {
+        if (text.isEmpty()) return;
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(ClipData.newPlainText("password", text));
+        Toast.makeText(this, R.string.copied, Toast.LENGTH_SHORT).show();
+    }
+
+    // ---------- Тарих ----------
+
+    private void addToHistory(String password) {
+        history.add(0, password);
+        while (history.size() > HISTORY_SIZE) history.remove(history.size() - 1);
+        saveHistory();
+        renderHistory();
+    }
+
+    private void renderHistory() {
+        historyContainer.removeAllViews();
+        tvEmptyHistory.setVisibility(history.isEmpty() ? View.VISIBLE : View.GONE);
+        int pad = (int) (10 * getResources().getDisplayMetrics().density);
+        for (String p : history) {
+            TextView item = new TextView(this);
+            item.setText(p);
+            item.setTypeface(Typeface.MONOSPACE);
+            item.setTextSize(15);
+            item.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
+            item.setPadding(pad, pad, pad, pad);
+            item.setBackgroundResource(R.drawable.bg_history_item);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = pad / 2;
+            item.setLayoutParams(lp);
+            item.setOnClickListener(v -> copyToClipboard(p));
+            historyContainer.addView(item);
+        }
+    }
+
+    private void saveHistory() {
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        sp.edit().putString(KEY_HISTORY, android.text.TextUtils.join("\n", history)).apply();
+    }
+
+    private void loadHistory() {
+        String saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_HISTORY, "");
+        history.clear();
+        if (saved != null && !saved.isEmpty()) {
+            for (String s : saved.split("\n")) {
+                if (!s.isEmpty()) history.add(s);
+            }
+        }
+    }
+}
+```[cite: 1]
+
+---
+
+### 3. Разметка экрана (`activity_main.xml`)
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/background"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingBottom="24dp">
+
+        <!-- Тақырып -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_header"
+            android:orientation="vertical"
+            android:paddingStart="24dp"
+            android:paddingTop="32dp"
+            android:paddingEnd="24dp"
+            android:paddingBottom="32dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/app_title"
+                android:textColor="@color/white"
+                android:textSize="24sp"
+                android
